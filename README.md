@@ -45,7 +45,7 @@ sequenceDiagram
     BE->>DB: Persist user + enrollment_token (single tx)
     BE-->>FE: enrollmentToken + enrollmentURL
     Note over Fleet,BE: Device enrolls later
-    Fleet-->>BE: POST /fleet/enrollment-callback (HMAC signed)
+    Fleet-->>BE: POST /api/v1/fleet/enrollment-callback (HMAC signed)
     BE->>DB: Link device ↔ user (consume token)
 
     Admin->>FE: Trigger offboard
@@ -78,20 +78,11 @@ sequenceDiagram
 
 ## Quick Start
 
-```bash
-# Start infrastructure
-make dev-up
-
-# Run database migrations
-make db-migrate
-
-# Start backend (in another terminal). APP_ENV=development opts into the dev
-# defaults; without it the server fails closed (treats the env as production).
-cd backend && APP_ENV=development go run cmd/server/main.go
-
-# Start frontend (in another terminal)
-cd frontend && npm install && npm run dev
-```
+From the repository root, start the local Docker stack with `make localhost-up`.
+This generates secrets before Compose creates the services, then runs the
+migrations and starts the dashboard at [localhost:3000](http://localhost:3000).
+See the [quickstart](docs/QUICKSTART.md) for first-admin setup or the
+[contributor guide](CONTRIBUTING.md) to run Go and Next.js outside Docker.
 
 ## Project Structure
 
@@ -184,7 +175,7 @@ The project ships with a tiered Makefile gate so the fast no-live check stays
 quick while deeper DB-backed tests are available on demand.
 
 ```bash
-make verify      # Fast no-live gate: go vet + go test + frontend type-check + build
+make verify      # Fast no-live gate: go vet + go test + frontend type-check, tests and build
 make test-db     # Ephemeral Postgres (Docker) migration/schema integration tests
 make verify-db   # Fast verify + DB integration tests
 make verify-all  # Fast verify + DB integration tests + go test -race across all packages
@@ -210,8 +201,11 @@ proxy that auto-provisions TLS certificates for the public hostnames. There is n
 `fleetdm-mock` here — point `FLEET_URL` at a real FleetDM.
 
 ```bash
-cp .env.prod.example .env.prod      # then fill in real domains + secrets
-make prod-up                        # build images + bring the stack up (detached)
+cp .env.prod.example .env.prod      # set domains, public URLs and FLEET_URL
+make prod-secrets-init
+# Add FLEET_API_TOKEN=<your token> to .secrets/secrets.env
+make prod-pull                      # fetch images pinned by FREECLOUD_VERSION
+make prod-up                        # start the stack in the background
 ```
 
 - **Three public hostnames** (dashboard, API, Keycloak) must resolve to the host;
@@ -219,7 +213,8 @@ make prod-up                        # build images + bring the stack up (detache
 - The backend **fails closed**: with `APP_ENV=production` it refuses to start on
   default DB credentials, `sslmode=disable`, the `admin-cli` client, a localhost
   Keycloak URL, or any missing secret. Postgres serves TLS so `sslmode=require`
-  works on the internal network; the backend runs schema migrations on startup.
+  works on the internal network. A separate `migrate` container applies schema
+  changes before the backend checks the schema version.
 - The backend image is `distroless:nonroot`; the frontend runs as a non-root node
   user. The browser only ever talks to the dashboard origin (same-origin BFF),
   so there is no build-time API URL.
@@ -288,12 +283,11 @@ GET /api/v1/admin/drift   (requires JWT auth)
 
 Set `RECONCILE_INTERVAL=0` to disable the background job.
 
-### Single-instance note
+### Running multiple backend replicas
 
-FreeCloud v1 is designed for a single backend instance (in-memory rate limiter,
-no advisory-lock migrations). See
-[docs/adr/0003-single-instance.md](docs/adr/0003-single-instance.md) for the
-full rationale and what multi-instance would require.
+Replicas share a PostgreSQL database and a Redis rate limiter. PostgreSQL
+advisory locks coordinate migrations and background jobs. See
+[ADR 0004](docs/adr/0004-multi-instance-ha.md) for deployment limits.
 
 ## License
 
