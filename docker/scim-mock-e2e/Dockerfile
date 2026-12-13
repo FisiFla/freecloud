@@ -5,7 +5,7 @@ COPY main.go .
 RUN CGO_ENABLED=0 go build -o scim-mock-e2e main.go
 
 # alpine 3.20
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 # Run as a non-root user: the mock needs no privileges at all.
 RUN addgroup -S mock && adduser -S -G mock mock
 COPY --from=builder /app/scim-mock-e2e /usr/local/bin/scim-mock-e2e
