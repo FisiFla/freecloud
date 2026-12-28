@@ -23,7 +23,7 @@
 # Usage: bash scripts/test-backup-integrity.sh
 #
 # Requires: bash, openssl, python3, tar, sha256sum. Docker only for the
-# restore tests (postgres:16-alpine, repo-pinned digest).
+# restore tests (postgres:18-alpine, repo-pinned digest).
 
 set -euo pipefail
 umask 077
@@ -31,7 +31,7 @@ umask 077
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # Same pin as scripts/nightly-backup-verify.sh and scripts/rehearse-kc-upgrade.sh.
-PG_IMAGE="postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea"
+PG_IMAGE="postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5"
 
 T="$(mktemp -d /tmp/fc-backup-integrity.XXXXXX)"
 FIX="$T/fixture"

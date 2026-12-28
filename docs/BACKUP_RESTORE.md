@@ -66,7 +66,8 @@ The dump contains Keycloak realm data, user records, audit logs, API-token hashe
 and enrollment tokens. Treat it as sensitive production data: encrypt it before
 copying it off-host and restrict access to the backup directory.
 
-**Requirements:** `pg_dumpall` on `PATH` (part of `postgresql-client`).
+**Requirements:** `pg_dumpall` on `PATH` (part of `postgresql-client`), version
+18 or newer. An older one stops with `server version mismatch`.
 
 ```bash
 DATABASE_URL=postgres://user:pass@host:5432/freecloud \

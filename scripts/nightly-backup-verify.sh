@@ -44,7 +44,7 @@
 #
 # WHY A psql SHIM INSTEAD OF apt-get: runner apt DNS has been flaky (see
 # .github/workflows/browser-e2e.yml), so installing the postgres client is a
-# hard no. The shim runs the repo-pinned postgres:16 client in a container
+# hard no. The shim runs the repo-pinned postgres:18 client in a container
 # instead. It forwards its arguments verbatim, which is exactly compatible
 # with how verify-restore.sh invokes psql: it parses the DATABASE_URLs into
 # --host/--port/--username/--dbname on the host with python3 and calls psql
@@ -77,7 +77,7 @@ COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-fcnightly}"
 export COMPOSE_PROJECT_NAME
 NIGHTLY_KEEP="${NIGHTLY_KEEP:-0}"
 # Same pin as docker/postgres/Dockerfile (and rehearse-kc-upgrade.sh).
-PG_IMAGE="postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea"
+PG_IMAGE="postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5"
 SCRATCH_NAME="${COMPOSE_PROJECT_NAME}-scratch"
 SCRATCH_PORT="55432"
 

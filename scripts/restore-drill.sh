@@ -56,7 +56,7 @@ COMPOSE_FILE="docker/docker-compose.prod.yml"
 # Pinned helper images (digests verified via `docker buildx imagetools
 # inspect`; never use floating tags for drill infrastructure).
 PY_IMAGE="python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89"
-PG_SHIM_IMAGE="postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea"
+PG_SHIM_IMAGE="postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5"
 # COMPOSE_PROJECT_NAME: honoured if set by the caller; the drill default keeps
 # it away from every other stack on the host.
 : "${COMPOSE_PROJECT_NAME:=fcrestoredrill}"
@@ -608,7 +608,7 @@ stage_restore() {
   wait_postgres || stage_fail "RESTORE" "postgres never became ready"
 
   # restore.sh needs psql on PATH and an interactive YES. No apt-get: a
-  # docker one-shot shim (pinned postgres:16, matching the server major) on
+  # docker one-shot shim (pinned postgres:18, matching the server major) on
   # the compose network, with the bundle dir mounted at the same path
   # (restore.sh passes --file=<host path>, which must resolve inside the
   # shim too).

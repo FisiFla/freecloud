@@ -38,6 +38,11 @@ updates:
     directory: /docker/postgres
     schedule:
       interval: weekly
+    # Major versions need a data migration and a mount/pin change across the
+    # repo, and must be supported by Keycloak — never a one-line bump.
+    ignore:
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: docker
     directory: /docker/scim-mock-e2e
     schedule:

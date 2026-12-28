@@ -72,7 +72,7 @@ docker compose -f docker/docker-compose.e2e.yml exec -T postgres-e2e \
   pg_dumpall -U freecloud --clean --if-exists > freecloud-backup.sql
 
 # Restore into a throwaway Postgres and verify fleet_team_orgs count
-docker run -d --name freecloud-restore-verify -e POSTGRES_PASSWORD=restore postgres:16-alpine
+docker run -d --name freecloud-restore-verify -e POSTGRES_PASSWORD=restore postgres:18-alpine
 # wait for ready, then:
 docker exec -i freecloud-restore-verify psql -U postgres < freecloud-backup.sql
 docker exec freecloud-restore-verify \

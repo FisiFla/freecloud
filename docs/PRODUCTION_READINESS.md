@@ -107,7 +107,7 @@ Lane split (non-overlapping files, parallel PRs):
   concurrent-refresh race: the BFF refreshes only near expiry and Auth.js
   serializes per session; CI e2e is the acceptance test. Revisit to 1 only
   with evidence of false logouts.
-- **Custom Postgres image stays build-on-host** (`freecloud-postgres:local`):
+- **Custom Postgres image stays build-on-host** (`freecloud-postgres:18-local`):
   small TLS wrapper, changes rarely, not worth a fifth published image.
   Noted in DEPLOYMENT so rollbacks don't pretend to version it.
 - **i18n beyond the message bundle is deferred**: setup/sign-in/blocked UI

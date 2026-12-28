@@ -182,7 +182,7 @@ make verify-all  # Fast verify + DB integration tests + go test -race across all
 ```
 
 `make verify` is the CI-required gate and needs no external services.
-`make test-db` starts a throwaway Postgres 16 container (or uses
+`make test-db` starts a throwaway Postgres 18 container (or uses
 `TEST_DATABASE_URL` if set), runs the migration suite, and exercises the
 schema/user/app/audit/device-mapping queries with the `-race` detector.
 

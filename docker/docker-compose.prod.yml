@@ -106,7 +106,11 @@ services:
   # ── Postgres ──────────────────────────────────────────────────────────────
   postgres:
     # Built on the host from ./postgres; intentionally not published to GHCR.
-    image: freecloud-postgres:local
+    # The tag carries the major version on purpose: `make prod-up` does not
+    # rebuild an image that already exists, and a leftover 16 image on the
+    # mount below would start with a new, EMPTY database. Change the tag with
+    # every major version.
+    image: freecloud-postgres:18-local
     build:
       context: ./postgres
       dockerfile: Dockerfile
@@ -146,7 +150,11 @@ services:
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       POSTGRES_DB: freecloud
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # From 18 on the image keeps its data in <mount>/<major>/docker. Do not
+      # rename the volume on a major upgrade: on a volume that still holds 16
+      # data the 18 image refuses to start, instead of starting empty. See
+      # "Upgrading Postgres 16 to 18" in docs/DEPLOYMENT.md.
+      - pgdata:/var/lib/postgresql
       - ./postgres/init-keycloak-db.sql:/docker-entrypoint-initdb.d/init-keycloak-db.sql:ro
     # First boot runs initdb, whose fsync phase took ~29s on slow disks in the
     # #315/#316 drill lanes. Without a grace period the retry budget expires

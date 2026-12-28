@@ -67,7 +67,7 @@ prod-pull: prod-secrets-init
 # Deliberately NO --build: the app images are the pinned release images
 # (FREECLOUD_VERSION, see prod-pull), and --build would silently rebuild from
 # local source and retag over them, defeating pinning/rollback. Compose still
-# builds any image that is missing locally (e.g. freecloud-postgres:local on
+# builds any image that is missing locally (e.g. freecloud-postgres:18-local on
 # first deploy); to deploy from source instead, run `make prod-build` first.
 prod-up: prod-secrets-init
 	@if grep -Eq '^(SLACK_WEBHOOK_URL|LDAP_BIND_PASSWORD|GF_ADMIN_PASSWORD|DEVICE_COOKIE_SECRET|FLEET_API_TOKEN)=.+' .env.prod; then \
@@ -189,13 +189,13 @@ test-db:
 			echo ""; \
 			exit 1; \
 		fi; \
-		echo "Starting an ephemeral Postgres 16 via docker..."; \
+		echo "Starting an ephemeral Postgres 18 via docker..."; \
 		if ! docker run --rm -d --name freecloud-test-pg \
 			-e POSTGRES_USER=freecloud \
 			-e POSTGRES_PASSWORD=freecloud \
 			-e POSTGRES_DB=freecloud_test \
 			-p 127.0.0.1:55432:5432 \
-			postgres:16-alpine >/dev/null; then \
+			postgres:18-alpine >/dev/null; then \
 			echo "ERROR: failed to start the Postgres container. Is the Docker daemon running?"; \
 			exit 1; \
 		fi; \

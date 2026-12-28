@@ -327,12 +327,126 @@ release tag without its leading `v`, e.g. `1.8.0` for git tag `v1.8.0`).
 > migrate` shows the migrations it applied) and from the release notes for
 > the version you upgraded to.
 
-The Postgres image (`freecloud-postgres:local`) is built on the host from
+The Postgres image (`freecloud-postgres:18-local`) is built on the host from
 `docker/postgres/`; it is intentionally not published and not versioned by
-`FREECLOUD_VERSION`.
+`FREECLOUD_VERSION`. `make prod-up` only builds it when that tag is missing.
 
 If the GHCR packages are private, run `docker login ghcr.io` on the host
 (with a token that can read packages) before `make prod-pull`.
+
+### Upgrading Postgres 16 to 18
+
+Releases after v1.8.0 run Postgres 18; v1.8.0 and earlier ran 16. A new
+install needs nothing. An existing one needs its data moved **once**, with
+downtime. If you skip this, nothing is lost: Postgres 18 refuses to start on
+the old files (`there appears to be PostgreSQL data in: /var/lib/postgresql`)
+until you follow the steps below or go back to the old release.
+
+You need free disk space for about twice the size of the database. The old
+files stay in the `pgdata` volume until you delete them in step 7. The whole
+procedure, including both rollbacks, is rehearsed nightly by
+`scripts/rehearse-pg-upgrade.sh`. For a large database, time it on a copy
+first.
+
+**1. Prepare**, still on the old release, in the deployment checkout:
+
+```bash
+NEW=vX.Y.Z                    # the release you are upgrading to
+WORK=/root/pg18-upgrade; install -d -m 700 "$WORK"
+git fetch --tags
+for f in pg-fingerprint.sh pg-upgrade-volume.sh; do git show "$NEW:scripts/$f" > "$WORK/$f"; done
+dc() { scripts/load-secrets-env.sh .secrets/secrets.env -- \
+  docker compose -f docker/docker-compose.prod.yml --env-file .env.prod "$@"; }
+VOL=$(docker inspect "$(dc ps -q postgres)" \
+  --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{end}}{{end}}'); echo "$VOL"
+```
+
+The last line must print one volume name, normally `docker_pgdata`. Keep this
+shell open: later steps use these variables.
+
+**2. Stop everything that writes, then back up.** Stop your own backup jobs
+too.
+
+```bash
+sudo systemctl stop freecloud-backup.timer    # if you installed it
+dc stop caddy frontend backend keycloak
+BACKUP_PASSPHRASE=... make prod-backup BACKUP_DIR="$WORK"
+dc exec -T postgres sh < "$WORK/pg-fingerprint.sh" > "$WORK/before.txt" && cat "$WORK/before.txt"
+dc exec -T postgres pg_dumpall -U freecloud --clean --if-exists > "$WORK/cluster.sql"
+tail -5 "$WORK/cluster.sql"    # must include "PostgreSQL database cluster dump complete"
+```
+
+Copy the encrypted bundle off the host before you continue. `cluster.sql` is
+**unencrypted** production data: keep it in this root-only directory.
+
+**3. Set the old files aside.** The script only renames files inside the
+volume, and stops with an error if the volume is in use or does not hold a
+Postgres 16 cluster.
+
+```bash
+dc stop postgres
+bash "$WORK/pg-upgrade-volume.sh" set-aside "$VOL"
+```
+
+**4. Switch to the new release and start only Postgres.**
+
+```bash
+git checkout "$NEW"           # and set FREECLOUD_VERSION in .env.prod
+make prod-pull
+dc build postgres
+dc up -d postgres
+until dc exec -T postgres pg_isready -q -h 127.0.0.1 -U freecloud; do sleep 2; done
+dc exec -T postgres postgres --version    # must say 18
+```
+
+**5. Restore and compare.**
+
+```bash
+dc exec -T postgres psql -X -q -U freecloud -d postgres < "$WORK/cluster.sql" > "$WORK/restore.log" 2>&1
+grep -E 'ERROR|FATAL' "$WORK/restore.log"
+dc exec -T postgres vacuumdb -U freecloud --all --analyze-in-stages
+dc exec -T postgres sh < "$WORK/pg-fingerprint.sh" > "$WORK/after.txt" \
+  && diff "$WORK/before.txt" "$WORK/after.txt" && echo IDENTICAL
+```
+
+Exactly two errors are expected: `current user cannot be dropped` and
+`role "freecloud" already exists`. **On any other error, or without the word
+`IDENTICAL`, roll back.**
+
+**6. Start the rest:** `make prod-up`, then verify as in step 5 of
+[Upgrades](#upgrades). Take a new backup and turn the timer back on.
+
+**7. After a week without problems**, delete `$WORK/cluster.sql` and the old
+files, which are in `pg16-pre-upgrade/` inside the volume.
+
+Backups taken from the host with `scripts/backup.sh` need `pg_dumpall` 18 or
+newer from now on: older versions refuse to dump a newer server.
+`make prod-backup` is not affected.
+
+**Rolling back before users are back on** (up to step 6) loses nothing:
+
+```bash
+dc down
+bash "$WORK/pg-upgrade-volume.sh" put-back "$VOL"
+git checkout <old tag>        # and set FREECLOUD_VERSION back
+make prod-pull && make prod-up
+```
+
+If the new release's `migrate` step already ran, that is fine here: the files
+you put back predate it.
+
+**Rolling back after users are back on** the same way would lose everything
+written since. Instead, stop the writers as in step 2, take a second dump from
+18 (`"$WORK/cluster-18.sql"`), do the rollback above but start only Postgres
+(`dc up -d postgres`), restore the second dump as in step 5, then run
+`make prod-up`. Errors about the unknown parameter `transaction_timeout` are
+harmless here. This only works if the new release applied no FreeCloud schema
+migrations (see the warning above); otherwise the old backend faces a newer
+schema.
+
+**Development stacks** (`docker-compose.yml`, `docker-compose.localhost.yml`)
+use the same new layout. If you do not need the data, reset the stack with
+`docker compose -f <file> down -v`.
 
 ### Upgrading from v1.7.0
 
@@ -340,6 +454,9 @@ v1.7.0 was deployed by building from source, on Keycloak 25, with secrets
 in an env file. Moving to v1.8.0 or later is therefore a checkout change
 as well as a version bump. Drilled end to end on 2026-11-15 (see
 [docs/PRODUCTION_READINESS.md](PRODUCTION_READINESS.md)):
+
+If the target release is newer than v1.8.0, upgrade to v1.8.0 with these steps
+first, then follow [Upgrading Postgres 16 to 18](#upgrading-postgres-16-to-18).
 
 1. Back up both databases, `.secrets/` and `.env.prod`.
 2. Check out the new release tag in the deployment checkout.
@@ -465,18 +582,18 @@ and alert rules.
 Every base image in `docker/` is pinned to a digest, not just a tag:
 
 ```yaml
-image: postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea  # postgres 16-alpine
+image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5  # postgres 18-alpine
 ```
 
 The comment after the digest records the tag the digest belongs to, so the
 line stays readable. The same convention is used in the Dockerfiles
-(`FROM postgres:16-alpine@sha256:…`).
+(`FROM postgres:18-alpine@sha256:…`).
 
 **Refreshing a digest** (after a version bump, or to pick up a rebuilt tag):
 
 ```bash
 # Docker Hub
-docker buildx imagetools inspect postgres:16-alpine --format '{{.Manifest.Digest}}'
+docker buildx imagetools inspect postgres:18-alpine --format '{{.Manifest.Digest}}'
 
 # quay.io / gcr.io
 docker buildx imagetools inspect quay.io/keycloak/keycloak:26.8 --format '{{.Manifest.Digest}}'
@@ -489,12 +606,18 @@ TOKEN=$(curl -s "https://auth.docker.io/token?service=registry.docker.io&scope=r
   | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
 curl -sI -H "Authorization: Bearer $TOKEN" \
   -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json" \
-  https://registry-1.docker.io/v2/library/postgres/manifests/16-alpine \
+  https://registry-1.docker.io/v2/library/postgres/manifests/18-alpine \
   | grep -i docker-content-digest
 ```
 
 Replace the digest in the compose file / Dockerfile, keep the tag comment in
-sync, and re-run `make prod-up`.
+sync, and re-run `make prod-up`. For `docker/postgres/Dockerfile`, first run
+`docker compose -f docker/docker-compose.prod.yml --env-file .env.prod build postgres`
+with the secrets loaded: `make prod-up` does not rebuild an existing image.
+
+The Postgres digest is pinned in several places (compose files, `verify.yml`,
+`scripts/`); change them together. The Postgres 16 pin in
+`scripts/rehearse-pg-upgrade.sh` stays: it is the version upgraded *from*.
 
 The images in `backend/Dockerfile` and `frontend/Dockerfile` are pinned the
 same way.
