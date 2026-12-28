@@ -1,11 +1,11 @@
-# golang 1.27.4-alpine
-FROM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS builder
+# golang 1.27.5-alpine
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 WORKDIR /app
 COPY main.go .
 RUN CGO_ENABLED=0 go build -o fleetdm-mock main.go
 
 # alpine 3.20
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 # Run as a non-root user: the mock needs no privileges at all.
 RUN addgroup -S mock && adduser -S -G mock mock
 COPY --from=builder /app/fleetdm-mock /usr/local/bin/fleetdm-mock

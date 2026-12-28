@@ -4,7 +4,7 @@ Get FreeCloud running locally in under 5 minutes.
 
 ## Prerequisites
 
-- Docker 24+ with the Compose plugin (`docker compose version`)
+- Make and Docker 24+ with the Compose plugin (`docker compose version`)
 - Go 1.27+ and Node.js 26+ (only needed if you run the backend/frontend **outside** Docker)
 
 ## 1. Clone
@@ -17,18 +17,19 @@ cd freecloud
 ## 2. Start the all-in-one stack
 
 ```bash
-docker compose -f docker/docker-compose.localhost.yml up --build
+make localhost-up
 ```
 
 This single command:
 
 - Generates all secrets automatically on first boot (no manual env setup).
-- Starts Postgres, Keycloak, the FleetDM mock, the backend, and the frontend.
+- Starts Postgres, Redis, Keycloak and the FleetDM mock. The migration job runs before the backend starts.
 - The backend self-bootstraps the Keycloak realm on startup — no `make kc-setup` or
   manual client-secret steps required.
 
-Wait for the stack to be ready — you will see the backend log `migrations completed`
-and then `server started`. The whole sequence usually takes under 90 s on first boot.
+The stack runs in the background. Use
+`docker compose -f docker/docker-compose.localhost.yml logs -f migrate backend`
+to watch for `migrate: complete`, then `server starting`.
 
 ## 3. Open the setup wizard
 
@@ -36,7 +37,7 @@ Open [http://localhost:3000](http://localhost:3000).
 
 If this is a fresh database you will be redirected to `/setup` automatically.
 Fill in your first and last name, admin email, a strong password, and an
-organisation name, then click **Create admin account**. That is the only manual step.
+organisation name, leave the setup token blank on this local stack and click **Set up FreeCloud**. That is the only manual step.
 
 If you are returning to an existing database (already provisioned), the wizard
 is skipped and you land on the login page.
@@ -57,29 +58,28 @@ FreeCloud dashboard.
 
 ## How secrets work
 
-On first boot a `secrets-init` container generates random values for all tokens
-and writes them to `.secrets/secrets.env`. Every other container loads that file
-automatically. You never need to set `POSTGRES_PASSWORD`, `KC_ADMIN_PASSWORD`,
-`SCIM_BEARER_TOKEN`, `AUTH_SECRET`, `FLEET_WEBHOOK_SECRET`,
-`ACCESS_EVAL_TOKEN`, or `PROVISIONING_MASTER_KEY` by hand.
-
-To rotate all secrets, delete `.secrets/secrets.env` and restart the stack.
+On first boot, `make localhost-up` runs `secrets-init` before Compose creates
+the application containers. It generates `.secrets/secrets.env` and preserves
+existing values on subsequent runs. The local stack uses fixed credentials
+for its internal database and Keycloak administrator and binds published ports
+to loopback. Keep the generated secrets with your backups. Replacing the
+provisioning master key can prevent access to stored integration credentials.
 
 ## Configuring Fleet, SMTP, and Identity Providers
 
-All integration settings are in-app under **Settings**:
+Use **Settings** for these integrations:
 
 - **Settings → Fleet** — Fleet API URL and token.
 - **Settings → SMTP** — outbound email (notifications, invites).
 - **Settings → Identity Providers** — add OIDC/SAML federation sources (Google
   Workspace, Azure AD, Okta, …).
 
-There are no corresponding env-var knobs to set by hand.
+The localhost stack supplies defaults for the mock Fleet service. See the [deployment guide](DEPLOYMENT.md) for production environment variables.
 
 ## Running the test suite
 
 ```bash
-make verify        # fast gate: go vet + unit tests + frontend typecheck/build
+make verify        # fast gate: go vet + unit tests + frontend typecheck, tests and build
 make verify-db     # + DB integration tests (starts an ephemeral Postgres)
 make verify-all    # + go test -race across all packages
 ```
@@ -94,9 +94,12 @@ automatically — just wait. If it still does not come up after 3 min, check
 
 **`localhost:3000` is stuck on a loading spinner**
 
-The frontend requires `AUTH_SECRET` from `.secrets/secrets.env`. If the file was
-not generated (e.g. the `secrets-init` container failed), delete `.secrets/` and
-restart with `docker compose ... down -v && docker compose ... up --build`.
+The frontend requires `AUTH_SECRET` from `.secrets/secrets.env`. Check the
+`secrets-init` logs and run `make localhost-up` to fill missing values. If an
+earlier startup created the frontend container without its environment,
+recreate just that service with
+`docker compose -f docker/docker-compose.localhost.yml up -d --force-recreate frontend`.
+Keep the existing volumes and secret files.
 
 **Port conflict (3000, 8080, 8081, 8082)**
 
@@ -105,10 +108,11 @@ conflicting service.
 
 **`setup/status` returns `provisioned: false` unexpectedly**
 
-The backend self-bootstraps when it can reach Keycloak. If it started before
-Keycloak was up it will keep retrying in the background; `GET
-/api/v1/setup/status` will flip to `true` once bootstrap completes. Refresh the
-browser after a few seconds.
+Keycloak bootstrap and first-admin setup are separate. A fresh database
+reports `provisioned: false` until an administrator exists. Complete the
+wizard at [localhost:3000/setup](http://localhost:3000/setup). If you already
+had an administrator, check the selected database and backend logs before
+running setup again.
 
 ## Next steps
 
