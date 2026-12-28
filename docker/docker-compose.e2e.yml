@@ -9,7 +9,7 @@
 
 services:
   postgres-e2e:
-    image: postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea  # postgres 16-alpine
+    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5  # postgres 18-alpine
     environment:
       POSTGRES_USER: freecloud
       POSTGRES_PASSWORD: freecloud

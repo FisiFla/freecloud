@@ -65,14 +65,14 @@ services:
 
   # ── Postgres ──────────────────────────────────────────────────────────────
   postgres:
-    image: postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea  # postgres 16-alpine
+    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5  # postgres 18-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: freecloud
       POSTGRES_PASSWORD: freecloud-local
       POSTGRES_DB: freecloud
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
       - ./postgres/init-keycloak-db.sql:/docker-entrypoint-initdb.d/init-keycloak-db.sql:ro
     # Grace period for first-boot initdb (slow-disk fsync ~29s observed in
     # #315/#316): without it the retry budget can expire before postgres

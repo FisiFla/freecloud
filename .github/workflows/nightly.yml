@@ -1,8 +1,8 @@
 name: Nightly drills
 
 # Slow scheduled drills: the backup-bundle restore proof, the full
-# wipe -> restore -> login drill, and the Keycloak 25 -> 26 upgrade
-# rehearsal. schedule + workflow_dispatch ONLY — never
+# wipe -> restore -> login drill, and the Keycloak 25 -> 26 and
+# Postgres 16 -> 18 upgrade rehearsals. schedule + workflow_dispatch ONLY — never
 # pull_request: PR feedback stays fast; these jobs take tens of minutes each.
 
 on:
@@ -95,3 +95,15 @@ jobs:
         # KEEP intentionally unset: the script removes its containers,
         # network, volume and worktree on exit.
         run: bash scripts/rehearse-kc-upgrade.sh
+
+  pg-upgrade-rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Rehearse Postgres 16 -> 18 upgrade and rollback on a seeded DB
+        # KEEP intentionally unset: the script removes its containers,
+        # network, volume and images on exit.
+        run: bash scripts/rehearse-pg-upgrade.sh

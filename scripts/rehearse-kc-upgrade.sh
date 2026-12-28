@@ -11,7 +11,7 @@
 #   1. Builds the pre-upgrade 25 image (SPI + theme included) from a scratch
 #      git worktree at the parent of the upgrade commit (KC25_REF, default
 #      ac2ebbe^), and the current 26 image from docker/Dockerfile.keycloak.
-#   2. Boots 25 against a throwaway Postgres 16 and seeds representative
+#   2. Boots 25 against a throwaway Postgres 18 and seeds representative
 #      state mirroring backend/internal/bootstrap: the "freecloud" realm,
 #      the admin realm role, the four department groups, the
 #      freecloud-service / freecloud-dashboard clients (+ SA realm-admin
@@ -67,7 +67,7 @@ STUB_CONTAINER="$PREFIX-stub"
 IMG25="$PREFIX/kc:25"
 IMG26="$PREFIX/kc:26"
 # Same pin as docker/docker-compose.yml.
-PG_IMAGE="postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea"
+PG_IMAGE="postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5"
 
 KC_BASE="http://127.0.0.1:$KC_PORT"
 ADMIN_USER="admin"
@@ -395,7 +395,7 @@ docker network create "$NET" >/dev/null
 docker volume create "$VOL" >/dev/null
 docker run -d --name "$PG_CONTAINER" --network "$NET" \
   -e POSTGRES_USER="$DB_USER" -e POSTGRES_PASSWORD="$DB_PASS" -e POSTGRES_DB=keycloak \
-  -v "$VOL:/var/lib/postgresql/data" "$PG_IMAGE" >/dev/null
+  -v "$VOL:/var/lib/postgresql" "$PG_IMAGE" >/dev/null
 for i in $(seq 1 30); do
   docker exec "$PG_CONTAINER" pg_isready -U "$DB_USER" -d keycloak >/dev/null 2>&1 && break
   sleep 1
