@@ -51,6 +51,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_ROOT}"
 # shellcheck source=scripts/backup-lib.sh
 . "${REPO_ROOT}/scripts/backup-lib.sh"
+# shellcheck source=scripts/smoke-ports-lib.sh
+. "${REPO_ROOT}/scripts/smoke-ports-lib.sh"
 
 COMPOSE_FILE="docker/docker-compose.prod.yml"
 # Pinned helper images (digests verified via `docker buildx imagetools
@@ -80,6 +82,7 @@ DEFAULT_ORG_ID="00000000-0000-0000-0000-000000000001"
 
 DRILL_TMP="$(mktemp -d)"
 OVERRIDE_FILE="${DRILL_TMP}/docker-compose.restore-drill.override.yml"
+PORTS_FILE="${DRILL_TMP}/docker-compose.smoke-ports.yml"
 ROOT_CRT="${DRILL_TMP}/caddy-root.crt"
 BODY_FILE="${DRILL_TMP}/body"
 JAR_FILE="${DRILL_TMP}/cookiejar"
@@ -100,8 +103,8 @@ stage_fail() {
   exit 1
 }
 
-compose() { docker compose -f "${COMPOSE_FILE}" --env-file .env.prod "$@" || return 1; }
-compose_ov() { docker compose -f "${COMPOSE_FILE}" -f "${OVERRIDE_FILE}" --env-file .env.prod "$@" || return 1; }
+compose() { docker compose -f "${COMPOSE_FILE}" -f "${PORTS_FILE}" --env-file .env.prod "$@" || return 1; }
+compose_ov() { docker compose -f "${COMPOSE_FILE}" -f "${PORTS_FILE}" -f "${OVERRIDE_FILE}" --env-file .env.prod "$@" || return 1; }
 
 STACK_STARTED=0
 TEARDOWN_RAN=0
@@ -167,6 +170,7 @@ command -v docker >/dev/null 2>&1 || stage_fail "BOOT+SAVE" "docker not found"
 command -v curl >/dev/null 2>&1 || stage_fail "BOOT+SAVE" "curl not found"
 command -v python3 >/dev/null 2>&1 || stage_fail "BOOT+SAVE" "python3 not found (used for JSON assertions)"
 docker compose version >/dev/null 2>&1 || stage_fail "BOOT+SAVE" "docker compose not available"
+smoke_write_ports_override "${PORTS_FILE}" || stage_fail "BOOT+SAVE" "could not write the ports override"
 
 # ── curl through Caddy, trusting its internal CA (mirrors prod-smoke) ───────
 # drill_request HOST METHOD URL [curl args...] -> sets STATUS, body in BODY_FILE
@@ -218,7 +222,7 @@ extract_ca() {
 }
 
 # write_override — MIRRORS-PROD-SMOKE: the runtime-only frontend DNS + CA
-# trust help (extra_hosts *.localhost -> host-gateway, Caddy root via
+# trust help (extra_hosts *.localhost -> bridge gateway, Caddy root via
 # NODE_EXTRA_CA_CERTS). Never committed; lives in the drill temp dir.
 write_override() {
   cat >"${OVERRIDE_FILE}" <<EOF
@@ -227,9 +231,9 @@ write_override() {
 services:
   frontend:
     extra_hosts:
-      - "app.localhost:host-gateway"
-      - "api.localhost:host-gateway"
-      - "auth.localhost:host-gateway"
+      - "app.localhost:${SMOKE_GATEWAY}"
+      - "api.localhost:${SMOKE_GATEWAY}"
+      - "auth.localhost:${SMOKE_GATEWAY}"
     environment:
       NODE_EXTRA_CA_CERTS: /run/freecloud-smoke/caddy-root.crt
     volumes:

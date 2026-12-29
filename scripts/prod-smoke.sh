@@ -28,10 +28,12 @@
 #      lockdown) and needs no equivalent help.
 #   2. The frontend (Node/Auth.js) does not trust Caddy's internal CA.
 # The override therefore only adds the smoke-environment equivalents of
-# public DNS + a trusted CA for the frontend: extra_hosts *.localhost ->
-# host-gateway (the same hairpin a real deployment takes via its public IP
+# public DNS + a trusted CA for the frontend: extra_hosts *.localhost -> the
+# docker bridge gateway (the same hairpin a real deployment takes via its public IP
 # back to Caddy's published :443), and Caddy's own extracted local root
-# cert mounted via NODE_EXTRA_CA_CERTS. No committed compose or
+# cert mounted via NODE_EXTRA_CA_CERTS. A second override narrows the host
+# addresses Caddy binds, because GitHub-hosted runners may already use one of
+# them (see scripts/smoke-ports-lib.sh). No committed compose or
 # Caddyfile content is changed. To mint the CA before the frontend needs
 # to trust it, Caddy is first started alone (--no-deps), its root cert is
 # extracted, then the full stack is brought up with the same command
@@ -48,6 +50,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_ROOT}"
 # shellcheck source=scripts/backup-lib.sh
 . "${REPO_ROOT}/scripts/backup-lib.sh"
+# shellcheck source=scripts/smoke-ports-lib.sh
+. "${REPO_ROOT}/scripts/smoke-ports-lib.sh"
 
 COMPOSE_FILE="docker/docker-compose.prod.yml"
 KEEP="${PROD_SMOKE_KEEP:-0}"
@@ -63,14 +67,15 @@ export FREECLOUD_GID="$(id -g)"
 
 SMOKE_TMP="$(mktemp -d)"
 OVERRIDE_FILE="${SMOKE_TMP}/docker-compose.prod-smoke.override.yml"
+PORTS_FILE="${SMOKE_TMP}/docker-compose.smoke-ports.yml"
 ROOT_CRT="${SMOKE_TMP}/caddy-root.crt"
 BODY_FILE="${SMOKE_TMP}/body"
 
 log() { printf 'prod-smoke: %s\n' "$*"; }
 fail() { printf 'prod-smoke: FAIL: %s\n' "$*" >&2; exit 1; }
 
-compose() { docker compose -f "${COMPOSE_FILE}" --env-file .env.prod "$@"; }
-compose_ov() { docker compose -f "${COMPOSE_FILE}" -f "${OVERRIDE_FILE}" --env-file .env.prod "$@"; }
+compose() { docker compose -f "${COMPOSE_FILE}" -f "${PORTS_FILE}" --env-file .env.prod "$@"; }
+compose_ov() { docker compose -f "${COMPOSE_FILE}" -f "${PORTS_FILE}" -f "${OVERRIDE_FILE}" --env-file .env.prod "$@"; }
 
 dump_logs() {
   log "dumping compose ps + service logs (last 100 lines each)"
@@ -167,6 +172,19 @@ fc_load_secrets_env .secrets/secrets.env
 
 make prod-build
 
+# ── Caddy's host ports ───────────────────────────────────────────────────────
+# The override below replaces the committed ports, so check those separately:
+# a real deployment must publish 80 and 443 on every address.
+docker compose -f "${COMPOSE_FILE}" --env-file .env.prod config --format json >"${BODY_FILE}"
+python3 -c '
+import json, sys
+ports = json.load(open(sys.argv[1], encoding="utf-8"))["services"]["caddy"]["ports"]
+got = {(p["published"], p["target"]) for p in ports if p.get("host_ip", "") in ("", "0.0.0.0")}
+sys.exit(not {("80", 80), ("443", 443)} <= got)
+' "${BODY_FILE}" || fail "${COMPOSE_FILE} must publish Caddy on 80:80 and 443:443 on all addresses"
+rm -f "${BODY_FILE}"
+smoke_write_ports_override "${PORTS_FILE}" || fail "could not write the ports override"
+
 # ── Mint Caddy's internal CA (Caddy alone), extract its root cert ────────────
 log "starting Caddy alone to mint its internal CA"
 STACK_STARTED=1
@@ -195,9 +213,9 @@ cat >"${OVERRIDE_FILE}" <<EOF
 services:
   frontend:
     extra_hosts:
-      - "app.localhost:host-gateway"
-      - "api.localhost:host-gateway"
-      - "auth.localhost:host-gateway"
+      - "app.localhost:${SMOKE_GATEWAY}"
+      - "api.localhost:${SMOKE_GATEWAY}"
+      - "auth.localhost:${SMOKE_GATEWAY}"
     environment:
       NODE_EXTRA_CA_CERTS: /run/freecloud-smoke/caddy-root.crt
     volumes:
