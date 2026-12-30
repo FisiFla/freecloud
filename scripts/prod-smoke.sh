@@ -185,7 +185,7 @@ if [ "${PROD_SMOKE_PREBUILT:-0}" = "1" ]; then
   log "PROD_SMOKE_PREBUILT=1: using the images CI pre-built from ${COMPOSE_FILE}; skipping make prod-build"
   # Services with no build: section (redis, caddy, busybox) are pinned by digest and
   # have to come from their registry. The ones CI built are left out, and stay local-only.
-  compose pull --quiet --ignore-buildable
+  docker compose -f "${COMPOSE_FILE}" --env-file .env.prod pull --quiet --ignore-buildable
   UP_FLAGS=(--no-build --pull never)
 else
   make prod-build
