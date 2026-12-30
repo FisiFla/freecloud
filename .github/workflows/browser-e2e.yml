@@ -74,7 +74,7 @@ jobs:
           source: .
           files: docker/docker-compose.localhost.yml
           load: true
-          targets: keycloak migrate backend frontend fleetdm-mock
+          targets: keycloak,migrate,backend,frontend,fleetdm-mock
           set: |
             keycloak.tags=docker-keycloak
             migrate.tags=docker-migrate

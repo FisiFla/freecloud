@@ -131,7 +131,7 @@ jobs:
           source: .
           files: docker/docker-compose.e2e.yml
           load: true
-          targets: keycloak-e2e migrate-e2e backend-e2e fleetdm-e2e scim-mock-e2e
+          targets: keycloak-e2e,migrate-e2e,backend-e2e,fleetdm-e2e,scim-mock-e2e
           set: |
             keycloak-e2e.tags=docker-keycloak-e2e
             migrate-e2e.tags=docker-migrate-e2e
@@ -310,7 +310,7 @@ jobs:
           source: .
           files: docker/docker-compose.prod.yml
           load: true
-          targets: postgres keycloak backend frontend
+          targets: postgres,keycloak,backend,frontend
           set: |
             keycloak.cache-from=type=gha,scope=fc-keycloak
             backend.cache-from=type=gha,scope=fc-backend
