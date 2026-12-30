@@ -72,7 +72,8 @@ jobs:
           # Build from the checked-out workspace, exactly like `docker compose build`
           # (bake-action's default is the remote git context instead).
           source: .
-          files: docker/docker-compose.localhost.yml
+          workdir: docker
+          files: docker-compose.localhost.yml
           load: true
           targets: keycloak,migrate,backend,frontend,fleetdm-mock
           set: |

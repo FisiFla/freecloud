@@ -129,7 +129,8 @@ jobs:
           # Build from the checked-out workspace, exactly like `docker compose build`
           # (bake-action's default is the remote git context instead).
           source: .
-          files: docker/docker-compose.e2e.yml
+          workdir: docker
+          files: docker-compose.e2e.yml
           load: true
           targets: keycloak-e2e,migrate-e2e,backend-e2e,fleetdm-e2e,scim-mock-e2e
           set: |
@@ -308,7 +309,8 @@ jobs:
           # Build from the checked-out workspace, exactly like `docker compose build`
           # (bake-action's default is the remote git context instead).
           source: .
-          files: docker/docker-compose.prod.yml
+          workdir: docker
+          files: docker-compose.prod.yml
           load: true
           targets: postgres,keycloak,backend,frontend
           set: |
