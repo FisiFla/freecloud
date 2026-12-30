@@ -10,7 +10,13 @@ permissions:
   contents: read
 
 jobs:
-  verify:
+  # The former single `verify` job is split into parallel jobs, one per
+  # toolchain, so wall time is the slowest part instead of the sum. Every step
+  # that ran in the old job runs in exactly one of them; the `verify` job at
+  # the bottom is the aggregate gate.
+
+  go-unit:
+    name: Go vet + unit tests + gofmt
     runs-on: ubuntu-latest
     # A hung step must not burn the default six hours of runner time.
     timeout-minutes: 20
@@ -20,16 +26,93 @@ jobs:
         with:
           go-version: '1.27.5'
           cache-dependency-path: backend/go.sum
+      - name: Go vet + unit tests
+        run: make verify-go
+      - name: gofmt
+        run: |
+          cd backend
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "gofmt: the following files are not formatted (run 'gofmt -w' on them):"
+            echo "$unformatted"
+            exit 1
+          fi
+
+  go-race:
+    name: Race detector
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: backend/go.sum
+      - name: Race detector
+        run: cd backend && go test -race ./...
+
+  go-static:
+    name: staticcheck + govulncheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: backend/go.sum
+      # Tooling is pinned to an exact version: @latest makes the build
+      # unreproducible and lets a newly published module version execute inside
+      # a job that holds GITHUB_TOKEN. Bump these deliberately.
+      - name: staticcheck
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          cd backend && "$(go env GOPATH)/bin/staticcheck" ./...
+      - name: govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          cd backend && "$(go env GOPATH)/bin/govulncheck" ./...
+
+  frontend:
+    name: Frontend type-check + build + audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '26'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Frontend type-check + unit tests + build
+        run: make verify-frontend
+      # npm audit is BLOCKING for high and critical advisories. Keep the
+      # dependency tree clean instead of shipping known-vulnerable packages.
+      - name: npm audit
+        run: cd frontend && npm audit --audit-level=high
+
+  keycloak-spi:
+    name: Keycloak SPI tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
         with:
           distribution: temurin
           java-version: '17'
           cache: maven
-      - name: Fast gate (vet + unit tests + frontend typecheck/build)
-        run: make verify
+      - name: Keycloak SPI tests
+        run: cd keycloak-authenticator && mvn test
+
+  scripts:
+    name: Script and docs checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Production secret generator
+        run: make verify-secrets
       - name: Docs consistency
         # Catches documented make targets that do not exist and env vars that
         # are documented but never reach a container.
@@ -44,34 +127,39 @@ jobs:
         # container is created (env_file is resolved at create time) or
         # services start with empty secrets and sign-in 500s.
         run: scripts/check-localhost-secrets.sh
-      - name: Keycloak SPI tests
-        run: cd keycloak-authenticator && mvn test
-      - name: Race detector
-        run: cd backend && go test -race ./...
-      - name: gofmt
+
+  # Aggregate gate. release.yml looks up a check run named exactly `verify`
+  # on the tagged commit and requires success, so this job keeps that name and
+  # fails closed: it succeeds only if EVERY split job above reports `success`.
+  # `if: always()` makes it run (and fail) when a dependency failed, was
+  # cancelled or was skipped instead of being skipped itself; an unset result
+  # (e.g. a job renamed without updating this list) is not `success` either.
+  # db-integration is deliberately not part of the gate: it never was part of
+  # the old `verify` job.
+  verify:
+    needs: [go-unit, go-race, go-static, frontend, keycloak-spi, scripts]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every verify job to succeed
+        env:
+          GO_UNIT: ${{ needs.go-unit.result }}
+          GO_RACE: ${{ needs.go-race.result }}
+          GO_STATIC: ${{ needs.go-static.result }}
+          FRONTEND: ${{ needs.frontend.result }}
+          KEYCLOAK_SPI: ${{ needs.keycloak-spi.result }}
+          SCRIPTS: ${{ needs.scripts.result }}
         run: |
-          cd backend
-          unformatted=$(gofmt -l .)
-          if [ -n "$unformatted" ]; then
-            echo "gofmt: the following files are not formatted (run 'gofmt -w' on them):"
-            echo "$unformatted"
-            exit 1
-          fi
-      # Tooling is pinned to an exact version: @latest makes the build
-      # unreproducible and lets a newly published module version execute inside
-      # a job that holds GITHUB_TOKEN. Bump these deliberately.
-      - name: staticcheck
-        run: |
-          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
-          cd backend && "$(go env GOPATH)/bin/staticcheck" ./...
-      - name: govulncheck
-        run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
-          cd backend && "$(go env GOPATH)/bin/govulncheck" ./...
-      # npm audit is BLOCKING for high and critical advisories. Keep the
-      # dependency tree clean instead of shipping known-vulnerable packages.
-      - name: npm audit
-        run: cd frontend && npm audit --audit-level=high
+          rc=0
+          for pair in "go-unit=$GO_UNIT" "go-race=$GO_RACE" "go-static=$GO_STATIC" \
+                      "frontend=$FRONTEND" "keycloak-spi=$KEYCLOAK_SPI" "scripts=$SCRIPTS"; do
+            if [ "${pair#*=}" != "success" ]; then
+              echo "::error::verify job '${pair%%=*}' result is '${pair#*=}', expected 'success'"
+              rc=1
+            fi
+          done
+          exit "$rc"
 
   db-integration:
     runs-on: ubuntu-latest
