@@ -33,19 +33,76 @@ jobs:
         with:
           node-version: '26'
 
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      - name: Install frontend deps + Chromium (background)
+        # Runs while the images build below; the "Wait for background install"
+        # step joins it and fails the job if it failed (or never finished).
+        # No --with-deps: the GitHub ubuntu image already ships Chromium's
+        # shared libraries (apt only wanted 9 font packages), and the
+        # apt-mirror fetch made this job hostage to *.ubuntu.com DNS —
+        # observed down 2026-11-11 across 3 attempts on 4 PRs while npm ci
+        # and docker pulls in the same job succeeded. If a future runner
+        # image drops a needed library, Chromium launch fails loudly in
+        # the test step; re-add --with-deps then.
+        run: |
+          rm -f "$RUNNER_TEMP/npm.rc"
+          setsid bash -c '
+            (
+              set -euo pipefail
+              cd frontend
+              npm ci
+              npx playwright install chromium
+            ) > "$RUNNER_TEMP/npm.log" 2>&1
+            echo $? > "$RUNNER_TEMP/npm.rc"
+          ' >/dev/null 2>&1 </dev/null &
+
+      - name: Build localhost stack images (layer-cached)
+        # The images docker-compose.localhost.yml builds from source, built by
+        # buildx bake from that same file and loaded under the names compose
+        # uses by default (docker-<service>). Bake rather than
+        # `docker compose build` because type=gha cache needs the runner's
+        # cache token, which only action steps receive (it is handed to buildx
+        # without being exposed to this repo's run steps). PRs only READ the
+        # cache; the nightly run on main writes it. `make localhost-up` below
+        # runs with --no-build, so a missing image fails instead of silently
+        # rebuilding.
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e  # v7.5.0
+        with:
+          # Build from the checked-out workspace, exactly like `docker compose build`
+          # (bake-action's default is the remote git context instead).
+          source: .
+          files: docker/docker-compose.localhost.yml
+          load: true
+          targets: keycloak migrate backend frontend fleetdm-mock
+          set: |
+            keycloak.tags=docker-keycloak
+            migrate.tags=docker-migrate
+            backend.tags=docker-backend
+            frontend.tags=docker-frontend
+            fleetdm-mock.tags=docker-fleetdm-mock
+            keycloak.cache-from=type=gha,scope=fc-keycloak
+            migrate.cache-from=type=gha,scope=fc-backend
+            backend.cache-from=type=gha,scope=fc-backend
+            frontend.cache-from=type=gha,scope=fc-frontend
+            ${{ github.event_name != 'pull_request' && 'keycloak.cache-to=type=gha,scope=fc-keycloak,mode=max' || '' }}
+            ${{ github.event_name != 'pull_request' && 'backend.cache-to=type=gha,scope=fc-backend,mode=max' || '' }}
+            ${{ github.event_name != 'pull_request' && 'frontend.cache-to=type=gha,scope=fc-frontend,mode=max' || '' }}
+
       - name: Start localhost stack (docs/QUICKSTART.md)
-        run: make localhost-up
+        run: make localhost-up LOCALHOST_BUILD=--no-build
 
       - name: Wait for frontend health
+        # Polled every second (300 x 1s = the same 300s ceiling as before).
         run: |
           echo "Waiting for http://localhost:3000/api/health..."
-          for i in $(seq 1 60); do
+          for i in $(seq 1 300); do
             if curl -sf http://localhost:3000/api/health >/dev/null 2>&1; then
               echo "Frontend ready."
               break
             fi
-            echo "  attempt $i/60..."
-            sleep 5
+            [ $((i % 10)) -eq 0 ] && echo "  attempt $i/300..."
+            sleep 1
           done
           curl -sf http://localhost:3000/api/health >/dev/null || (echo "Frontend not ready after 300s." && exit 1)
 
@@ -58,28 +115,24 @@ jobs:
         # BFF-proxied setup status until the backend answers.
         run: |
           echo "Waiting for http://localhost:3000/api/v1/setup/status..."
-          for i in $(seq 1 60); do
+          for i in $(seq 1 300); do
             if curl -sf http://localhost:3000/api/v1/setup/status >/dev/null 2>&1; then
               echo "Backend ready."
               break
             fi
-            echo "  attempt $i/60..."
-            sleep 5
+            [ $((i % 10)) -eq 0 ] && echo "  attempt $i/300..."
+            sleep 1
           done
           curl -sf http://localhost:3000/api/v1/setup/status || (echo "Backend setup status not ready after 300s." && exit 1)
 
-      - name: Install frontend deps + Chromium
-        # No --with-deps: the GitHub ubuntu image already ships Chromium's
-        # shared libraries (apt only wanted 9 font packages), and the
-        # apt-mirror fetch made this job hostage to *.ubuntu.com DNS —
-        # observed down 2026-11-11 across 3 attempts on 4 PRs while npm ci
-        # and docker pulls in the same job succeeded. If a future runner
-        # image drops a needed library, Chromium launch fails loudly in
-        # the test step; re-add --with-deps then.
+      - name: Wait for background install
         run: |
-          cd frontend
-          npm ci
-          npx playwright install chromium
+          for _ in $(seq 1 600); do
+            [ -f "$RUNNER_TEMP/npm.rc" ] && break
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/npm.log"
+          [ "$(cat "$RUNNER_TEMP/npm.rc" 2>/dev/null || echo missing)" = "0" ]
 
       - name: Run browser sign-in e2e (fresh mode)
         env:

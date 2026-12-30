@@ -97,10 +97,13 @@ prod-backup:
 # C1/C2 — All-in-one localhost stack (no TLS, no required env).
 # Generates secrets on first boot, then starts all services.
 # Open http://localhost:3000 when up.
+# CI pre-builds the images (layer-cached) and passes LOCALHOST_BUILD=--no-build
+# so a missing image fails instead of being silently rebuilt.
+LOCALHOST_BUILD ?= --build
 localhost-up:
 	@mkdir -p .secrets
 	docker compose -f docker/docker-compose.localhost.yml run --rm secrets-init
-	docker compose -f docker/docker-compose.localhost.yml up --build -d
+	docker compose -f docker/docker-compose.localhost.yml up $(LOCALHOST_BUILD) -d
 
 localhost-down:
 	docker compose -f docker/docker-compose.localhost.yml down
