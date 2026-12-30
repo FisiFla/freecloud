@@ -50,6 +50,7 @@
 # so a missing local image is a hard failure: it can neither be rebuilt
 # silently nor replaced by pulling a published release image, which would
 # smoke-test the wrong artifact.
+# The third-party images, which have no build: section, are pulled first.
 # FLEET_URL is deliberately https://fleet.invalid: backend boot and
 # /readyz must not require Fleet reachability.
 
@@ -182,6 +183,9 @@ fc_load_secrets_env .secrets/secrets.env
 
 if [ "${PROD_SMOKE_PREBUILT:-0}" = "1" ]; then
   log "PROD_SMOKE_PREBUILT=1: using the images CI pre-built from ${COMPOSE_FILE}; skipping make prod-build"
+  # Services with no build: section (redis, caddy, busybox) are pinned by digest and
+  # have to come from their registry. The ones CI built are left out, and stay local-only.
+  compose pull --quiet --ignore-buildable
   UP_FLAGS=(--no-build --pull never)
 else
   make prod-build
