@@ -1,4 +1,4 @@
-.PHONY: dev-up dev-down db-migrate kc-build build-backend build-frontend clean verify verify-secrets verify-db verify-all test-db test-integration prod-build prod-pull prod-up prod-down prod-backup localhost-up localhost-down prod-secrets-init verify-provisioning-live
+.PHONY: dev-up dev-down db-migrate kc-build build-backend build-frontend clean verify verify-go verify-frontend verify-secrets verify-db verify-all test-db test-integration prod-build prod-pull prod-up prod-down prod-backup localhost-up localhost-down prod-secrets-init verify-provisioning-live
 
 # Host uid/gid of the operator running make. Exported so the secret generator
 # (docker/init-secrets/generate.sh) can create .secrets/* owned by that user
@@ -122,12 +122,18 @@ clean:
 	docker compose -f docker/docker-compose.yml down -v
 
 # Fast no-live gate: vet, unit tests, frontend type-check + build.
-verify: verify-secrets
+# verify is the sum of these parts; CI runs verify-secrets, verify-go and
+# verify-frontend as parallel jobs (.github/workflows/verify.yml).
+verify: verify-secrets verify-go verify-frontend
+	@echo "==> All checks passed."
+
+verify-go:
 	@echo "==> Go vet + test..."
 	cd backend && go vet ./... && go test ./...
+
+verify-frontend:
 	@echo "==> Frontend type-check + build..."
 	cd frontend && npm ci --no-audit --no-fund --include=dev && npm run verify
-	@echo "==> All checks passed."
 
 verify-secrets:
 	@echo "==> Production secret generator..."
