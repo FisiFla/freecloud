@@ -39,7 +39,18 @@
 # extracted, then the full stack is brought up with the same command
 # `make prod-up` runs plus `-f <override>` (the Makefile target has no
 # override hook, so the script cannot go through `make prod-up` itself;
-# prod-secrets-init and prod-build below DO run through make).
+# prod-secrets-init and prod-build below DO run through make, except that CI
+# may pre-build the images and set PROD_SMOKE_PREBUILT=1, see below).
+#
+# PROD_SMOKE_PREBUILT=1 (CI): the workflow has already built the images that
+# docker-compose.prod.yml's build: sections describe (buildx bake straight
+# from that same file, with a GitHub Actions layer cache that `make
+# prod-build` cannot use) and loaded them under the compose image names. The
+# script then skips `make prod-build` and runs `up --no-build --pull never`,
+# so a missing local image is a hard failure: it can neither be rebuilt
+# silently nor replaced by pulling a published release image, which would
+# smoke-test the wrong artifact.
+# The third-party images, which have no build: section, are pulled first.
 # FLEET_URL is deliberately https://fleet.invalid: backend boot and
 # /readyz must not require Fleet reachability.
 
@@ -170,7 +181,16 @@ make prod-secrets-init
 # invocation below (including build) runs with the operator-path environment.
 fc_load_secrets_env .secrets/secrets.env
 
-make prod-build
+if [ "${PROD_SMOKE_PREBUILT:-0}" = "1" ]; then
+  log "PROD_SMOKE_PREBUILT=1: using the images CI pre-built from ${COMPOSE_FILE}; skipping make prod-build"
+  # Services with no build: section (redis, caddy, busybox) are pinned by digest and
+  # have to come from their registry. The ones CI built are left out, and stay local-only.
+  docker compose -f "${COMPOSE_FILE}" --env-file .env.prod pull --quiet --ignore-buildable
+  UP_FLAGS=(--no-build --pull never)
+else
+  make prod-build
+  UP_FLAGS=()
+fi
 
 # ── Caddy's host ports ───────────────────────────────────────────────────────
 # The override below replaces the committed ports, so check those separately:
@@ -203,7 +223,7 @@ while :; do
     break
   fi
   [ "${SECONDS}" -lt "${CA_DEADLINE}" ] || fail "could not extract Caddy local root cert within 90s"
-  sleep 3
+  sleep 1
 done
 log "extracted Caddy local root cert ($(wc -c <"${ROOT_CRT}") bytes)"
 
@@ -223,7 +243,8 @@ services:
 EOF
 
 log "bringing up the full production stack (prod-up equivalent + runtime override)"
-compose_ov up -d
+# ${arr[@]+...} keeps an empty array legal under `set -u` on bash < 4.4.
+compose_ov up -d ${UP_FLAGS[@]+"${UP_FLAGS[@]}"}
 
 # ── curl through Caddy, trusting its internal CA ─────────────────────────────
 # smoke_request HOST METHOD URL [curl args...] -> sets STATUS, body in BODY_FILE
@@ -267,7 +288,7 @@ while :; do
     log "last readyz status: ${STATUS:-<none>}; body: $(cat "${BODY_FILE}" 2>/dev/null || true)"
     fail "readyz did not return 200 within ${READY_TIMEOUT_S}s"
   fi
-  sleep 5
+  sleep 1
 done
 
 # ── Assertions (each fails the script loudly) ────────────────────────────────
@@ -343,7 +364,7 @@ while :; do
   FRONTEND_HEALTH="$(docker inspect --format '{{.State.Health.Status}}' "${FRONTEND_CID}" 2>/dev/null || echo unknown)"
   [ "${FRONTEND_HEALTH}" = "healthy" ] && break
   [ "${SECONDS}" -lt "${HEALTH_DEADLINE}" ] || fail "frontend container health is '${FRONTEND_HEALTH}' (expected healthy)"
-  sleep 5
+  sleep 1
 done
 pass "frontend container HEALTHCHECK -> healthy"
 

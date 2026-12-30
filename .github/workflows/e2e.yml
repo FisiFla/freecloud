@@ -21,8 +21,10 @@ permissions:
   contents: read
 
 jobs:
-  # A2 (FCEX3-6): Build the Keycloak SPI JAR separately first so CI can cache
-  # the Maven build layer independently of the Docker image build.
+  # A2 (FCEX3-6): Build the Keycloak SPI JAR and run its unit tests + shade
+  # relocation guard. This runs IN PARALLEL with the jobs below (they used to
+  # wait for it, but nothing was passed on): its failure still fails the
+  # workflow, and Docker/Keycloak image builds compile the SPI themselves.
   build-kc-spi:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -72,8 +74,6 @@ jobs:
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Only run e2e if the SPI jar builds cleanly.
-    needs: build-kc-spi
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -83,38 +83,94 @@ jobs:
           go-version: '1.27.5'
           cache-dependency-path: backend/go.sum
 
-      - name: Generate A2 GeoIP e2e fixture
-        # A tiny, non-MaxMind-licensed mmdb (NOT a real GeoLite2 database) so
-        # the geo-condition enforcement e2e test has a live GeoIP lookup to
-        # exercise. Real deployments supply their own operator-downloaded
-        # GeoLite2 file — see docs/DEPLOYMENT.md "GeoIP (MaxMind GeoLite2)".
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      - name: Prepare in background (GeoIP fixture + e2e test compile)
+        # Runs while the images build below; the "Wait for background prep"
+        # step joins it and fails the job if it failed (or never finished).
+        # The test compile only warms the Go build cache so the test step
+        # starts running immediately.
         run: |
-          mkdir -p backend/.e2e-fixtures
-          cd backend && go run ./cmd/genfixturemmdb -out .e2e-fixtures/geoip-fixture.mmdb
+          rm -f "$RUNNER_TEMP/prep.rc"
+          setsid bash -c '
+            (
+              set -euo pipefail
+              # A tiny, non-MaxMind-licensed mmdb (NOT a real GeoLite2 database)
+              # so the geo-condition enforcement e2e test has a live GeoIP lookup
+              # to exercise. Real deployments supply their own operator-downloaded
+              # GeoLite2 file — see docs/DEPLOYMENT.md "GeoIP (MaxMind GeoLite2)".
+              mkdir -p backend/.e2e-fixtures
+              cd backend
+              go run ./cmd/genfixturemmdb -out .e2e-fixtures/geoip-fixture.mmdb
+              go test -tags=e2e -c -o /dev/null ./internal/e2e/
+            ) > "$RUNNER_TEMP/prep.log" 2>&1
+            echo $? > "$RUNNER_TEMP/prep.rc"
+          ' >/dev/null 2>&1 </dev/null &
 
       - name: Build e2e stack
         # docker/Dockerfile.keycloak is a multi-stage build: maven stage builds the jar,
         # second stage bakes it into the Keycloak image.  No Java/Maven needed here
         # because the build happens inside Docker.
+        #
+        # Built with buildx bake straight from the compose file (same build
+        # contexts and Dockerfiles as `docker compose build`) so the layer cache
+        # can use the GitHub Actions cache. A plain `docker compose build` in a
+        # `run` step cannot: type=gha needs ACTIONS_RUNTIME_TOKEN/ACTIONS_RESULTS_URL,
+        # which only action steps receive; this action hands them to buildx
+        # without exposing them to the repo's own run steps. Cache is only
+        # WRITTEN outside pull requests (nightly/dispatch on main); PRs read it.
+        # The images are loaded into the local daemon under the names compose
+        # uses by default (docker-<service>); `up --no-build` below then fails
+        # loudly if any of them is missing instead of rebuilding silently.
+        # Only the Keycloak and backend images are layer-cached: the two mock
+        # images are a few seconds of work and not worth the cache traffic.
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e  # v7.5.0
+        with:
+          # Build from the checked-out workspace, exactly like `docker compose build`
+          # (bake-action's default is the remote git context instead).
+          source: ./docker
+          files: docker-compose.e2e.yml
+          load: true
+          targets: keycloak-e2e,migrate-e2e,backend-e2e,fleetdm-e2e,scim-mock-e2e
+          set: |
+            keycloak-e2e.tags=docker-keycloak-e2e
+            migrate-e2e.tags=docker-migrate-e2e
+            backend-e2e.tags=docker-backend-e2e
+            fleetdm-e2e.tags=docker-fleetdm-e2e
+            scim-mock-e2e.tags=docker-scim-mock-e2e
+            keycloak-e2e.cache-from=type=gha,scope=fc-keycloak
+            migrate-e2e.cache-from=type=gha,scope=fc-backend
+            backend-e2e.cache-from=type=gha,scope=fc-backend
+            ${{ github.event_name != 'pull_request' && 'keycloak-e2e.cache-to=type=gha,scope=fc-keycloak,mode=max' || '' }}
+            ${{ github.event_name != 'pull_request' && 'backend-e2e.cache-to=type=gha,scope=fc-backend,mode=max' || '' }}
+
+      - name: Wait for background prep
         run: |
-          docker compose -f docker/docker-compose.e2e.yml build
+          for _ in $(seq 1 600); do
+            [ -f "$RUNNER_TEMP/prep.rc" ] && break
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/prep.log"
+          [ "$(cat "$RUNNER_TEMP/prep.rc" 2>/dev/null || echo missing)" = "0" ]
 
       - name: Start e2e stack
         run: |
-          docker compose -f docker/docker-compose.e2e.yml up -d
+          docker compose -f docker/docker-compose.e2e.yml up -d --no-build
 
       - name: Wait for backend to be ready
         # Backend self-bootstraps Keycloak on startup (Epic A). Allow extra time
-        # for the first-run provisioning to complete.
+        # for the first-run provisioning to complete. Polled every second
+        # (300 x 1s = the same 300s ceiling as before) so readiness is noticed
+        # within a second instead of up to 5.
         run: |
           echo "Waiting for backend at http://localhost:8085/healthz..."
-          for i in $(seq 1 60); do
+          for i in $(seq 1 300); do
             if curl -sf http://localhost:8085/healthz >/dev/null 2>&1; then
               echo "Backend ready."
               break
             fi
-            echo "  attempt $i/60..."
-            sleep 5
+            [ $((i % 10)) -eq 0 ] && echo "  attempt $i/300..."
+            sleep 1
           done
           curl -sf http://localhost:8085/healthz || (echo "Backend not ready after 300s." && exit 1)
 
@@ -163,7 +219,6 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: build-kc-spi
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -236,10 +291,36 @@ jobs:
   prod-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: build-kc-spi
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      - name: Build production images (layer-cached)
+        # The images docker-compose.prod.yml builds from source, built by
+        # buildx bake from that same file and loaded under its image names.
+        # See the e2e job's "Build e2e stack" step for why bake (not
+        # `docker compose build`) and why PRs only read the cache. migrate
+        # shares the backend image, so it is not a separate target.
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e  # v7.5.0
+        with:
+          # Build from the checked-out workspace, exactly like `docker compose build`
+          # (bake-action's default is the remote git context instead).
+          source: ./docker
+          files: docker-compose.prod.yml
+          load: true
+          targets: postgres,keycloak,backend,frontend
+          set: |
+            keycloak.cache-from=type=gha,scope=fc-keycloak
+            backend.cache-from=type=gha,scope=fc-backend
+            frontend.cache-from=type=gha,scope=fc-frontend
+            ${{ github.event_name != 'pull_request' && 'keycloak.cache-to=type=gha,scope=fc-keycloak,mode=max' || '' }}
+            ${{ github.event_name != 'pull_request' && 'backend.cache-to=type=gha,scope=fc-backend,mode=max' || '' }}
+            ${{ github.event_name != 'pull_request' && 'frontend.cache-to=type=gha,scope=fc-frontend,mode=max' || '' }}
+
       - name: Boot production compose stack and smoke-test through Caddy
+        env:
+          # The images were just built above; the script must not rebuild or pull.
+          PROD_SMOKE_PREBUILT: '1'
         run: bash scripts/prod-smoke.sh
